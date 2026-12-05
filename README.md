@@ -2,7 +2,7 @@
 
 Annual dry-season land surface temperature (LST) and four surface indices for the Greater Kumasi Metropolitan Area, served as Cloud-Optimised GeoTIFFs (COGs) with a STAC catalogue, a small read-only API and a web map. It grew out of my MPhil work on surface urban heat.
 
-**Live map:** https://seidumohammed.github.io/gkma-heat-cloud/
+**Live map:** https://seidumohammed.github.io/gkma-heat-cloud-/
 
 **Preliminary data.** The thesis has not yet been examined or published. The rasters may change, and no licence to reuse them is granted.
 
