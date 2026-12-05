@@ -1,0 +1,19 @@
+{
+  "type": "Catalog",
+  "id": "gkma",
+  "stac_version": "1.1.0",
+  "description": "Static STAC catalogue for the GKMA surface heat rasters.",
+  "links": [
+    {
+      "rel": "root",
+      "href": "./catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "child",
+      "href": "./gkma-surface-heat/collection.json",
+      "type": "application/json",
+      "title": "Greater Kumasi dry-season surface temperature and indices"
+    }
+  ]
+}

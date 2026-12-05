@@ -1,0 +1,137 @@
+{
+  "type": "Collection",
+  "id": "gkma-surface-heat",
+  "stac_version": "1.1.0",
+  "description": "One dry-season Landsat 8/9 scene per year at 30 m. Cloud gaps are filled from other years. Surface temperature, not air temperature. No field validation.",
+  "links": [
+    {
+      "rel": "root",
+      "href": "../catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2014/gkma-2014.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2015/gkma-2015.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2016/gkma-2016.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2019/gkma-2019.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2020/gkma-2020.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2021/gkma-2021.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2022/gkma-2022.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2023/gkma-2023.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2024/gkma-2024.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "item",
+      "href": "./gkma-2025/gkma-2025.json",
+      "type": "application/geo+json"
+    },
+    {
+      "rel": "parent",
+      "href": "../catalog.json",
+      "type": "application/json"
+    }
+  ],
+  "gkma:variables": {
+    "lst": {
+      "title": "Land surface temperature",
+      "unit": "degC",
+      "description": "Landsat Collection 2 Level 2 surface temperature (ST_B10), scaled to degrees Celsius.",
+      "display_range": [
+        30.324,
+        41.7265
+      ]
+    },
+    "ndvi": {
+      "title": "NDVI",
+      "unit": "1",
+      "description": "(NIR - Red) / (NIR + Red).",
+      "display_range": [
+        0.1094,
+        0.5335
+      ]
+    },
+    "ndbi": {
+      "title": "NDBI (built-up index)",
+      "unit": "1",
+      "description": "(SWIR1 - NIR) / (SWIR1 + NIR).",
+      "display_range": [
+        -0.1637,
+        0.1534
+      ]
+    },
+    "ndbai": {
+      "title": "NDBaI (bareness index)",
+      "unit": "1",
+      "description": "(SWIR1 - TIR) / (SWIR1 + TIR), computed on Collection 2 digital-number equivalents.",
+      "display_range": [
+        -0.5489,
+        -0.4277
+      ]
+    },
+    "albedo": {
+      "title": "Broadband albedo",
+      "unit": "1",
+      "description": "Weighted sum of surface reflectance bands 2-7 (weights after Silva et al., 2016).",
+      "display_range": [
+        0.0938,
+        0.1653
+      ]
+    }
+  },
+  "title": "Greater Kumasi dry-season surface temperature and indices",
+  "extent": {
+    "spatial": {
+      "bbox": [
+        [
+          -1.705753,
+          6.61166,
+          -1.50342,
+          6.767355
+        ]
+      ]
+    },
+    "temporal": {
+      "interval": [
+        [
+          "2014-01-08T00:00:00Z",
+          "2025-01-14T00:00:00Z"
+        ]
+      ]
+    }
+  },
+  "license": "other"
+}

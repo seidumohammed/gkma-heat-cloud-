@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Greater Kumasi surface heat</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: #1d2428; display: flex; height: 100vh; }
+  aside { width: 340px; overflow-y: auto; padding: 16px; border-right: 1px solid #d5dbde; background: #fff; }
+  #map { flex: 1; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  label { display: block; margin-top: 12px; font-weight: 600; }
+  select, input[type=range] { width: 100%; }
+  select, button { font: inherit; padding: 5px 8px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+  #bar { height: 12px; margin-top: 12px; }
+  #ticks { display: flex; justify-content: space-between; }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 3px 4px; border-bottom: 1px solid #e4e9eb; }
+  th:first-child, td:first-child { text-align: left; }
+  .muted { color: #5b676d; font-size: 12px; }
+  #limits { padding-left: 18px; }
+  @media (max-width: 700px) {
+    body { flex-direction: column-reverse; }
+    aside { width: 100%; height: 50vh; border-right: 0; border-top: 1px solid #d5dbde; }
+  }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Greater Kumasi surface heat</h1>
+  <div class="muted">Landsat 8/9, 30 m, one dry-season scene per year.</div>
+
+  <label for="variable">Layer</label>
+  <select id="variable"></select>
+  <label for="year">Year</label>
+  <select id="year"></select>
+  <div class="muted" id="scene"></div>
+  <label for="opacity">Opacity</label>
+  <input id="opacity" type="range" min="0" max="1" step="0.05" value="0.8">
+
+  <div id="bar"></div>
+  <div id="ticks" class="muted"><span id="lo"></span><span id="hi"></span></div>
+
+  <div class="row">
+    <button id="draw">Draw area</button>
+    <button id="finish" disabled>Finish area</button>
+    <button id="clear">Clear</button>
+  </div>
+  <p class="muted" id="hint">Click the map for the value at a point in every year.</p>
+  <div id="result" aria-live="polite"></div>
+
+  <p><strong>Limits</strong></p>
+  <ul class="muted" id="limits"></ul>
+</aside>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const map = L.map('map');
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 18, attribution: '&copy; OpenStreetMap contributors'
+}).addTo(map);
+const drawing = L.layerGroup().addTo(map);
+let overlay, info, vertices = [], isDrawing = false, last = null, requestId = 0;
+
+// The Pages build sets window.backend to answer these requests in the browser.
+async function api(path, options) {
+  if (window.backend) return window.backend.api(path, options);
+  const response = await fetch(path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Request failed.');
+  return body;
+}
+
+function message(text) { $('result').textContent = text; }
+
+function table(headings, rows) {
+  const el = document.createElement('table');
+  const add = (cells, tag) => {
+    const tr = el.insertRow();
+    for (const c of cells) tr.appendChild(document.createElement(tag)).textContent = c;
+  };
+  add(headings, 'th');
+  rows.forEach((r) => add(r, 'td'));
+  $('result').replaceChildren(el);
+}
+
+const num = (v, v_unit) => v === null ? 'n/a' : v.toFixed(v_unit === 'degC' ? 1 : 3);
+const unitLabel = (u) => u === 'degC' ? '°C' : '';
+
+async function refreshLayer() {
+  const variable = $('variable').value, year = $('year').value;
+  if (overlay) map.removeLayer(overlay);
+  const options = { opacity: +$('opacity').value, maxZoom: 18, maxNativeZoom: 14 };
+  overlay = (window.backend
+    ? window.backend.layer(variable, year, options)
+    : L.tileLayer(`tiles/${variable}/${year}/{z}/{x}/{y}.png`, options)).addTo(map);
+  const y = info.years.find((r) => r.year === +year);
+  $('scene').textContent = `Scene date ${y.date}; ${y.gap_filled_percent}% gap-filled.`;
+  const legend = await api(`legend/${variable}`);
+  $('bar').style.background = `linear-gradient(to right, ${legend.colours.join(',')})`;
+  $('lo').textContent = `${num(legend.range[0], legend.unit)} ${unitLabel(legend.unit)}`;
+  $('hi').textContent = `${num(legend.range[1], legend.unit)} ${unitLabel(legend.unit)}`;
+}
+
+// Run the last point or area query again, e.g. after the layer changes.
+async function query() {
+  if (!last) return;
+  const id = ++requestId, variable = $('variable').value;
+  message('Reading…');
+  try {
+    if (last.point) {
+      const { lat, lng } = last.point;
+      const body = await api(`point?lon=${lng}&lat=${lat}&variable=${variable}`);
+      if (id !== requestId) return;
+      table(['Year', `Value ${unitLabel(body.unit)}`, 'Source'],
+        body.results.map((r) => [r.year, num(r.value, body.unit), r.source ?? 'n/a']));
+    } else {
+      const body = await api('stats', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ geometry: last.polygon, variable })
+      });
+      if (id !== requestId) return;
+      table(['Year', `Mean ${unitLabel(body.unit)}`, 'Min', 'Max', 'Filled %'],
+        body.results.map((r) => [r.year, num(r.mean, body.unit), num(r.min, body.unit),
+          num(r.max, body.unit), r.gap_filled_percent.toFixed(1)]));
+      const note = document.createElement('div');
+      note.className = 'muted';
+      const first = body.results[0];
+      note.textContent = first.smaller_than_pixel
+        ? `Area is smaller than a pixel; ${first.pixels} touching pixel(s) used.`
+        : `${first.pixels} pixels; ${Math.round(first.data_coverage * 100)}% of the area has data.`;
+      $('result').appendChild(note);
+    }
+  } catch (error) {
+    if (id === requestId) message(error.message);
+  }
+}
+
+function reset() {
+  vertices = []; isDrawing = false; last = null; requestId++;
+  drawing.clearLayers();
+  $('finish').disabled = true;
+  $('hint').textContent = 'Click the map for the value at a point in every year.';
+  message('');
+}
+
+map.on('click', (e) => {
+  const p = e.latlng.wrap();
+  if (isDrawing) {
+    vertices.push(p);
+    drawing.clearLayers();
+    L.polygon(vertices, { color: '#0b6e8a' }).addTo(drawing);
+    vertices.forEach((v) => L.circleMarker(v, { radius: 3, color: '#0b6e8a' }).addTo(drawing));
+    $('finish').disabled = vertices.length < 3;
+    return;
+  }
+  drawing.clearLayers();
+  L.circleMarker(p, { radius: 5, color: '#0b6e8a' }).addTo(drawing);
+  last = { point: p };
+  query();
+});
+
+$('draw').onclick = () => {
+  reset();
+  isDrawing = true;
+  $('hint').textContent = 'Click the map to add corners, then press Finish area.';
+};
+$('finish').onclick = () => {
+  isDrawing = false;
+  $('finish').disabled = true;
+  const ring = vertices.map((v) => [v.lng, v.lat]);
+  ring.push(ring[0]);
+  last = { polygon: { type: 'Polygon', coordinates: [ring] } };
+  $('hint').textContent = 'Area statistics for every year.';
+  query();
+};
+$('clear').onclick = reset;
+$('variable').onchange = () => { refreshLayer(); query(); };
+$('year').onchange = refreshLayer;
+$('opacity').oninput = () => overlay.setOpacity(+$('opacity').value);
+
+(async () => {
+  try {
+    info = await api('layers');
+  } catch (error) {
+    map.setView([6.69, -1.6], 12);
+    message(error.message);
+    return;
+  }
+  for (const [key, v] of Object.entries(info.variables)) $('variable').add(new Option(v.title, key));
+  for (const y of info.years) $('year').add(new Option(y.year, y.year));
+  $('year').value = info.years.at(-1).year;
+  for (const text of info.caveats) $('limits').appendChild(document.createElement('li')).textContent = text;
+  const [w, s, e, n] = info.bbox;
+  map.fitBounds([[s, w], [n, e]]);
+  refreshLayer();
+})();
+</script>
+</body>
+</html>
