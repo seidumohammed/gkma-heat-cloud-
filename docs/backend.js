@@ -278,6 +278,7 @@
       const shownMin = minimum === null ? -Infinity : minimum + offset;
       const shownMax = maximum === null ? Infinity : maximum + offset;
       // Project a coarse lattice and interpolate between its nodes.
+      if (!this._map) return; // removed while its data was loading
       const step = 32;
       const lattice = [];
       for (let j = 0; j <= height / step; j++) {
@@ -288,6 +289,7 @@
           lattice[j][i] = toUtm(ll.lng, ll.lat);
         }
       }
+      if (!this._map) return; // removed while its data was loading
       const context = canvas.getContext('2d');
       const pixels = context.createImageData(width, height);
       for (let py = 0; py < height; py++) {

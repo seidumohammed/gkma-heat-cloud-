@@ -33,6 +33,9 @@
   input[type=number] { width: 100%; font: inherit; padding: 4px 6px; }
   button[aria-pressed=true] { background: #0b6e8a; color: #fff; border: 1px solid #0b6e8a; border-radius: 3px; }
   #years button { padding: 2px 6px; font-size: 12px; }
+  #speed { width: auto; }
+  .badge { background: #fff; border: 1px solid #b9c2c6; border-radius: 4px; padding: 4px 12px; text-align: center; }
+  .badge strong { display: block; font-size: 26px; line-height: 1.2; }
   #limits { padding-left: 18px; }
   @media (max-width: 700px) {
     body { flex-direction: column-reverse; }
@@ -54,6 +57,11 @@
     <button id="previous">&#9664; Previous</button>
     <button id="play" aria-pressed="false">Play</button>
     <button id="next">Next &#9654;</button>
+    <select id="speed" aria-label="Play speed">
+      <option value="6000">Slow</option>
+      <option value="3500" selected>Normal</option>
+      <option value="2000">Fast</option>
+    </select>
   </div>
   <label class="check"><input id="relative" type="checkbox"> Relative to that date's median</label>
   <label for="opacity">Opacity</label>
@@ -120,9 +128,13 @@ const basemap = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
 const drawing = L.layerGroup().addTo(map);
 let overlay, info, vertices = [], isDrawing = false, last = null, shown = null, requestId = 0, layerId = 0;
 const COLOUR = '#0b6e8a';
-const MAX_FILE_BYTES = 2e6, MAX_LINK_VERTICES = 40, PLAY_MS = 1800;
+const MAX_FILE_BYTES = 2e6, MAX_LINK_VERTICES = 40;
 const hiddenYears = new Set();
-let playing = null, summaryId = 0;
+let playing = 0, summaryId = 0, pending = null, drawn = Promise.resolve();
+// The year on the map, large enough to follow while playing.
+const badge = L.control({ position: 'topright' });
+badge.onAdd = () => L.DomUtil.create('div', 'badge');
+badge.addTo(map);
 
 // The Pages build sets window.backend to answer these requests in the browser.
 async function api(path, options) {
@@ -280,20 +292,42 @@ async function query() {
 async function refreshLayer() {
   const id = ++layerId;
   const variable = $('variable').value, year = $('year').value, relative = isRelative();
-  if (overlay) map.removeLayer(overlay);
   const minimum = limit('min'), maximum = limit('max'), observed = observedOnly();
   const options = { opacity: +$('opacity').value, maxZoom: 18, maxNativeZoom: 14, relative, minimum, maximum, observed };
-  overlay = (window.backend
+  const next = window.backend
     ? window.backend.layer(variable, year, options)
-    : L.tileLayer(`tiles/${variable}/${year}/{z}/{x}/{y}.png?${filterQuery()}`, options)).addTo(map);
-  refreshSummary();
+    : L.tileLayer(`tiles/${variable}/${year}/{z}/{x}/{y}.png?${filterQuery()}`, options);
   const y = info.years.find((r) => r.year === +year);
+  swapLayer(next, y);
+  refreshSummary();
   $('scene').textContent = `Scene date ${y.date}; ${y.gap_filled_percent}% gap-filled.`;
   const legend = await api(`legend/${variable}?relative=${relative}`);
   if (id !== layerId) return;
   $('bar').style.background = `linear-gradient(to right, ${legend.colours.join(',')})`;
   $('lo').textContent = `${num(legend.range[0], legend.unit)} ${unitLabel(legend.unit)}`;
   $('hi').textContent = `${num(legend.range[1], legend.unit)} ${unitLabel(legend.unit)}`;
+}
+
+// Keep the old layer on screen until the new one has drawn, so the map never blanks.
+function swapLayer(next, y) {
+  if (pending) map.removeLayer(pending);
+  pending = next;
+  next.setOpacity(0);
+  drawn = new Promise((resolve) => {
+    next.once('load', () => {
+      if (pending === next) {
+        if (overlay) map.removeLayer(overlay);
+        overlay = next;
+        pending = null;
+        next.setOpacity(+$('opacity').value);
+        badge.getContainer().replaceChildren(
+          Object.assign(document.createElement('strong'), { textContent: y.year }), y.date);
+      }
+      resolve();
+    });
+    next.once('remove', resolve);
+  });
+  next.addTo(map);
 }
 
 function filterQuery() {
@@ -335,9 +369,20 @@ function clearLimits() {
   $('max').value = '';
 }
 
+// Each year is held for the chosen time after it has appeared.
+async function play() {
+  const run = ++playing;
+  $('play').textContent = 'Pause';
+  $('play').setAttribute('aria-pressed', 'true');
+  while (run === playing) {
+    await drawn;
+    await new Promise((resolve) => setTimeout(resolve, +$('speed').value));
+    if (run === playing) step(1);
+  }
+}
+
 function stopPlaying() {
-  clearInterval(playing);
-  playing = null;
+  playing++;
   $('play').textContent = 'Play';
   $('play').setAttribute('aria-pressed', 'false');
 }
@@ -525,12 +570,7 @@ $('bottom').onclick = () => tail('bottom');
 $('all').onclick = () => { clearLimits(); applyView(); };
 $('previous').onclick = () => { stopPlaying(); step(-1); };
 $('next').onclick = () => { stopPlaying(); step(1); };
-$('play').onclick = () => {
-  if (playing) return stopPlaying();
-  $('play').textContent = 'Pause';
-  $('play').setAttribute('aria-pressed', 'true');
-  playing = setInterval(() => step(1), PLAY_MS);
-};
+$('play').onclick = () => ($('play').textContent === 'Pause' ? stopPlaying() : play());
 $('home').onclick = () => {
   const [w, s, e, n] = info.bbox;
   map.fitBounds([[s, w], [n, e]]);
@@ -556,7 +596,7 @@ $('reset').onclick = () => {
   $('home').onclick();
 };
 $('all-years').onclick = () => { hiddenYears.clear(); yearButtons(); };
-$('opacity').oninput = () => overlay.setOpacity(+$('opacity').value);
+$('opacity').oninput = () => overlay?.setOpacity(+$('opacity').value);
 // A link pasted into this tab. saveState uses replaceState, which does not fire this.
 window.addEventListener('hashchange', () => location.reload());
 

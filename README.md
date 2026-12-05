@@ -51,7 +51,7 @@ Then open http://localhost:5650. Interactive API documentation is at `/docs`. Th
 
 - **Point or area:** click the map, press **Draw area**, or press **Load GeoJSON** (WGS84, first Polygon or MultiPolygon, up to 2 MB and 2000 vertices). A loaded file stays in your browser on the Pages site; with `api.py` its geometry is sent to the server.
 - **Filters:** show only pixels within a value range (typed, or the top or bottom 10% of that date), and optionally hide gap-filled pixels. The share of the study area on screen is reported. The value range changes the map only; **Observed pixels only** also applies to point and area results.
-- **Year buttons:** leave years out of the chart, table and CSV. **Previous**, **Play** and **Next** step the map through the years.
+- **Year buttons:** leave years out of the chart, table and CSV. **Previous**, **Play** and **Next** step the map through the years. Play holds each year for 2 to 6 seconds, depending on the speed chosen, after it has drawn.
 - **Map buttons:** return to the whole area, hide the basemap, or reset everything.
 - **Chart:** one mark for each date. The dates are deliberately not joined.
 - **Relative to that date's median:** subtracts the median of all study-area pixels (gap-filled ones included) on the same date. It removes the overall warmth or coolness of a scene, so places can be compared across dates. It does not make the record a trend.
