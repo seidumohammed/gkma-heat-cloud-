@@ -5,6 +5,8 @@
   const toUtm = (lon, lat) => proj4('WGS84', UTM, [lon, lat]);
   const images = new Map();
   const bands = new Map();
+  const medians = new Map();
+  const MAX_VERTICES = 2000;
   let loading;
 
   const fail = (text) => { throw new Error(text); };
@@ -51,6 +53,25 @@
     return (await raster.image.readRasters({ window, samples: [0] }))[0];
   }
 
+  // The rasters are small, so each one that is needed whole is read once and kept.
+  function band(href) {
+    if (!bands.has(href)) {
+      bands.set(href, open(href).then(async (raster) =>
+        ({ raster, data: await readWindow(raster, [0, 0, raster.width, raster.height]) })));
+    }
+    return bands.get(href);
+  }
+
+  // Median of every pixel with data in one raster (one variable on one date).
+  async function sceneMedian(href) {
+    if (!medians.has(href)) {
+      medians.set(href, band(href).then(({ data }) => percentile(data.filter(Number.isFinite).sort(), 0.5)));
+    }
+    return medians.get(href);
+  }
+
+  const halfRange = (variable) => (variable.display_range[1] - variable.display_range[0]) / 2;
+
   async function point(params) {
     const cat = await catalogue();
     const variable = params.get('variable') || 'lst';
@@ -65,7 +86,12 @@
       const window = [col, row, col + 1, row + 1];
       const value = (await readWindow(raster, window))[0];
       const code = (await readWindow(await open(assets.source), window))[0];
-      results.push({ year, value: Number.isFinite(value) ? value : null, source: [null, 'observed', 'gap-filled'][code] });
+      results.push({
+        year,
+        value: Number.isFinite(value) ? value : null,
+        source: [null, 'observed', 'gap-filled'][code],
+        scene_median: await sceneMedian(assets[variable])
+      });
     }
     if (results.every((r) => r.value === null)) fail('No data at this point (outside the study area).');
     return { variable, unit: cat.variables[variable].unit, results };
@@ -101,15 +127,45 @@
     return sorted[low] + (sorted[Math.min(low + 1, sorted.length - 1)] - sorted[low]) * (at - low);
   }
 
-  async function stats({ geometry, variable }) {
+  async function summary(variable, year, params) {
     const cat = await catalogue();
-    if (selfIntersects(geometry.coordinates[0])) fail('geometry is empty or invalid (for example self-intersecting).');
-    const ring = geometry.coordinates[0].map(([lon, lat]) => toUtm(lon, lat));
+    const { assets } = cat.years.get(year);
+    const { raster, data } = await band(assets[variable]);
+    const codes = (await band(assets.source)).data;
+    const median = await sceneMedian(assets[variable]);
+    const offset = params.get('relative') === 'true' ? median : 0; // limits are in the units on screen
+    const limit = (name, other) => (params.has(name) ? +params.get(name) + offset : other);
+    const low = limit('min', -Infinity), high = limit('max', Infinity);
+    const observed = params.get('observed') === 'true';
+    let total = 0;
+    const values = data.filter((v, i) => Number.isFinite(v) && ++total && (!observed || codes[i] === 1)).sort();
+    const pixels = values.reduce((n, v) => n + (v >= low && v <= high), 0);
+    return {
+      pixels,
+      percent: (100 * pixels) / total,
+      km2: (pixels * raster.rx * raster.ry) / 1e6,
+      p10: percentile(values, 0.1) - offset,
+      p90: percentile(values, 0.9) - offset,
+      scene_median: median
+    };
+  }
+
+  async function stats({ geometry, variable, observed_only }) {
+    const cat = await catalogue();
+    // A MultiPolygon is a list of polygons; each polygon is an outer ring followed by holes.
+    const polygons = geometry.type === 'MultiPolygon' ? geometry.coordinates : [geometry.coordinates];
+    const lonLatRings = polygons.flat();
+    if (lonLatRings.reduce((n, r) => n + r.length, 0) > MAX_VERTICES) fail(`geometry has more than ${MAX_VERTICES} vertices.`);
+    if (lonLatRings.some(selfIntersects)) fail('geometry is empty or invalid (for example self-intersecting).');
+    const rings = lonLatRings.map((r) => r.map(([lon, lat]) => toUtm(lon, lat)));
+    const corners = rings.flat();
+    const polygonArea = polygons.reduce((total, [outer, ...holes]) =>
+      total + [outer, ...holes].reduce((sum, r, i) => sum + (i ? -1 : 1) * area(r.map(([lon, lat]) => toUtm(lon, lat))), 0), 0);
     const results = [];
     for (const [year, { assets }] of cat.years) {
       const raster = await open(assets[variable]);
-      const cols = ring.map((p) => (p[0] - raster.x0) / raster.rx);
-      const rows = ring.map((p) => (raster.y0 - p[1]) / raster.ry);
+      const cols = corners.map((p) => (p[0] - raster.x0) / raster.rx);
+      const rows = corners.map((p) => (raster.y0 - p[1]) / raster.ry);
       const window = [
         Math.max(0, Math.floor(Math.min(...cols))), Math.max(0, Math.floor(Math.min(...rows))),
         Math.min(raster.width, Math.ceil(Math.max(...cols))), Math.min(raster.height, Math.ceil(Math.max(...rows)))
@@ -123,23 +179,29 @@
       for (let k = 0; k < data.length; k++) {
         const x = raster.x0 + (window[0] + (k % width) + 0.5) * raster.rx;
         const y = raster.y0 - (window[1] + Math.floor(k / width) + 0.5) * raster.ry;
-        if (inside(ring, x, y)) picked.push(k);
+        // Even-odd over all rings, so holes are left out.
+        if (rings.filter((r) => inside(r, x, y)).length % 2) picked.push(k);
       }
       // No pixel centre inside: use the pixels under the corners.
       const small = picked.length === 0;
       if (small) {
-        picked = [...new Set(ring.map((_, i) => {
+        picked = [...new Set(corners.map((_, i) => {
           const col = Math.floor(cols[i]) - window[0], row = Math.floor(rows[i]) - window[1];
           return col >= 0 && col < width && row >= 0 && row < window[3] - window[1] ? row * width + col : -1;
         }))].filter((k) => k >= 0);
       }
-      const keep = picked.filter((k) => Number.isFinite(data[k]));
+      let keep = picked.filter((k) => Number.isFinite(data[k]));
       if (!keep.length) fail('No data inside this polygon (outside the study area).');
+      if (observed_only) {
+        keep = keep.filter((k) => codes[k] === 1);
+        if (!keep.length) continue;
+      }
 
       const values = keep.map((k) => data[k]).sort((a, b) => a - b);
       const mean = values.reduce((s, v) => s + v, 0) / values.length;
       results.push({
         year,
+        scene_median: await sceneMedian(assets[variable]),
         pixels: values.length,
         mean,
         std: Math.sqrt(values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length),
@@ -149,16 +211,17 @@
         p90: percentile(values, 0.9),
         max: values[values.length - 1],
         gap_filled_percent: (100 * keep.filter((k) => codes[k] === 2).length) / keep.length,
-        data_coverage: small ? null : Math.min(1, (keep.length * raster.rx * raster.ry) / area(ring)),
+        data_coverage: small ? null : Math.min(1, (keep.length * raster.rx * raster.ry) / polygonArea),
         smaller_than_pixel: small
       });
     }
+    if (!results.length) fail('No observed pixels inside this polygon.');
     return { variable, unit: cat.variables[variable].unit, results };
   }
 
   async function api(path, options) {
     const url = new URL(path, 'http://local/');
-    const [, route, key] = url.pathname.split('/');
+    const [, route, key, year] = url.pathname.split('/');
     const cat = await catalogue();
     if (route === 'layers') {
       return {
@@ -174,25 +237,19 @@
       };
     }
     if (route === 'legend') {
-      const colours = cat.config.colormaps[key];
+      const relative = url.searchParams.get('relative') === 'true';
+      const colours = cat.config.colormaps[relative ? 'relative' : key];
+      const half = halfRange(cat.variables[key]);
       return {
-        range: cat.variables[key].display_range,
+        range: relative ? [-half, half] : cat.variables[key].display_range,
         unit: cat.variables[key].unit,
         colours: [0, 51, 102, 153, 204, 255].map((i) => `rgb(${colours[i]})`)
       };
     }
+    if (route === 'summary') return summary(key, +year, url.searchParams);
     if (route === 'point') return point(url.searchParams);
     if (route === 'stats') return stats(JSON.parse(options.body));
     return fail('Unknown request.');
-  }
-
-  // The rasters are small, so each displayed layer is read whole once and kept.
-  function band(href) {
-    if (!bands.has(href)) {
-      bands.set(href, open(href).then(async (raster) =>
-        ({ raster, data: await readWindow(raster, [0, 0, raster.width, raster.height]) })));
-    }
-    return bands.get(href);
   }
 
   const CanvasLayer = L.GridLayer.extend({
@@ -205,12 +262,21 @@
       return canvas;
     },
     async draw(canvas, coords) {
-      const { variable, year } = this.options;
+      const { variable, year, relative, minimum, maximum, observed } = this.options;
       const cat = await catalogue();
       const { raster, data } = await band(cat.years.get(year).assets[variable]);
-      const colours = cat.config.colormaps[variable];
-      const [low, high] = cat.variables[variable].display_range;
+      const colours = cat.config.colormaps[relative ? 'relative' : variable];
+      let [low, high] = cat.variables[variable].display_range;
+      if (relative) { // centre the colours on that date's median
+        const median = await sceneMedian(cat.years.get(year).assets[variable]);
+        const half = halfRange(cat.variables[variable]);
+        [low, high] = [median - half, median + half];
+      }
       const { width, height } = canvas;
+      const codes = observed ? (await band(cat.years.get(year).assets.source)).data : null;
+      const offset = relative ? await sceneMedian(cat.years.get(year).assets[variable]) : 0;
+      const shownMin = minimum === null ? -Infinity : minimum + offset;
+      const shownMax = maximum === null ? Infinity : maximum + offset;
       // Project a coarse lattice and interpolate between its nodes.
       const step = 32;
       const lattice = [];
@@ -235,7 +301,8 @@
           const row = Math.floor((raster.y0 - mix(1)) / raster.ry);
           if (col < 0 || col >= raster.width || row < 0 || row >= raster.height) continue;
           const value = data[row * raster.width + col];
-          if (!Number.isFinite(value)) continue;
+          if (!Number.isFinite(value) || value < shownMin || value > shownMax) continue;
+          if (codes && codes[row * raster.width + col] !== 1) continue;
           const scaled = Math.max(0, Math.min(255, Math.round((255 * (value - low)) / (high - low))));
           pixels.data.set([...colours[scaled], 255], (py * width + px) * 4);
         }

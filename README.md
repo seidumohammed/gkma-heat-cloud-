@@ -12,7 +12,7 @@ Annual dry-season land surface temperature (LST) and four surface indices for th
 |---|---|---|
 | Conversion | `convert.py` | Writes COGs and a static STAC catalogue from the thesis rasters. Reads the source folder only. |
 | API | `api.py` | Point values, polygon statistics and map tiles, using windowed reads. |
-| Web map | `static/index.html` | Layer and year selection, click for a point, draw an area. |
+| Web map | `static/index.html` | Layer and year selection, point and area queries, chart, GeoJSON upload, downloads, shareable links. |
 | Browser backend | `static/backend.js` | Does the API's work in the browser, for static hosting. |
 | Site build | `build_site.py` | Writes the GitHub Pages site and the published data to `docs/`. |
 | Tests | `tests/test_pipeline.py` | Run on synthetic rasters, so no thesis data is needed. |
@@ -47,6 +47,17 @@ python -m venv .venv
 
 Then open http://localhost:5650. Interactive API documentation is at `/docs`. The map needs an internet connection for Leaflet and the OpenStreetMap basemap.
 
+## Using the map
+
+- **Point or area:** click the map, press **Draw area**, or press **Load GeoJSON** (WGS84, first Polygon or MultiPolygon, up to 2 MB and 2000 vertices). A loaded file stays in your browser on the Pages site; with `api.py` its geometry is sent to the server.
+- **Filters:** show only pixels within a value range (typed, or the top or bottom 10% of that date), and optionally hide gap-filled pixels. The share of the study area on screen is reported. The value range changes the map only; **Observed pixels only** also applies to point and area results.
+- **Year buttons:** leave years out of the chart, table and CSV. **Previous**, **Play** and **Next** step the map through the years.
+- **Map buttons:** return to the whole area, hide the basemap, or reset everything.
+- **Chart:** one mark for each date. The dates are deliberately not joined.
+- **Relative to that date's median:** subtracts the median of all study-area pixels (gap-filled ones included) on the same date. It removes the overall warmth or coolness of a scene, so places can be compared across dates. It does not make the record a trend.
+- **Download CSV / Download area:** the full values behind the table, and the polygon as GeoJSON. CSV values are not made relative; `scene_median` is included.
+- **Copy link:** keeps the layer, year, view mode, filters, and a point or a polygon of up to 40 corners.
+
 ## API
 
 | Request | Returns |
@@ -55,7 +66,10 @@ Then open http://localhost:5650. Interactive API documentation is at `/docs`. Th
 | `GET /point?lon=-1.62&lat=6.69&variable=lst` | Value in each year, marked observed or gap-filled (`&year=2020` to filter) |
 | `POST /stats` | Count, mean, std, min, p10, median, p90, max, gap-filled share and data coverage inside a polygon |
 | `GET /tiles/{variable}/{year}/{z}/{x}/{y}.png` | Map tile |
+| `GET /summary/{variable}/{year}` | Pixels, percent and km² passing `min`, `max`, `relative` and `observed`, with that date's p10 and p90 |
 | `GET /legend/{variable}` | Colour range, fixed across years |
+
+Point and area results include `scene_median`. Add `relative=true` to the tile and legend requests for median-centred colours. Tiles also take `min`, `max` and `observed`. `/stats` takes `"observed_only": true` and leaves out years with no observed pixel in the polygon.
 
 Body for `/stats` (`years` is optional):
 

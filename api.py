@@ -30,6 +30,7 @@ ROOT = Path(__file__).parent
 GDAL_OPTIONS = {"GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR", "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif"}
 COLORMAPS = {"lst": "inferno", "ndvi": "rdylgn", "ndbi": "rdylbu_r", "ndbai": "ylorbr", "albedo": "gray"}
 MAX_VERTICES = 2000
+RELATIVE_COLORMAP = "rdbu_r"
 
 CAVEATS = [
     "Land surface temperature, not air temperature.",
@@ -84,6 +85,22 @@ def open_raster(href: str) -> rasterio.DatasetReader:
         raise HTTPException(502, "A raster could not be opened.") from exc
 
 
+@lru_cache(maxsize=256)
+def scene_median(href: str) -> float:
+    """Median of every pixel with data in one raster (one variable on one date)."""
+    with rasterio.Env(**GDAL_OPTIONS), open_raster(href) as src:
+        data = src.read(1)
+    return float(np.median(data[np.isfinite(data)].astype("float64")))
+
+
+def relative_half_range(variable: str) -> float:
+    low, high = catalogue()["variables"][variable]["display_range"]
+    return round((high - low) / 2, 4)
+
+
+OBSERVED = 1  # value of the source mask for pixels that were not gap-filled
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -134,6 +151,7 @@ def point(
                     "year": y,
                     "value": round(value, 4) if np.isfinite(value) else None,
                     "source": {0: None, 1: "observed", 2: "gap-filled"}[code],
+                    "scene_median": round(scene_median(assets[variable]), 4),
                 }
             )
     if all(r["value"] is None for r in results):
@@ -152,6 +170,7 @@ class StatsRequest(BaseModel):
     geometry: dict[str, Any] = Field(description="GeoJSON Polygon or MultiPolygon in WGS84 (lon, lat).")
     variable: str = "lst"
     years: list[int] | None = None
+    observed_only: bool = False
 
 
 def parse_polygon(geometry: dict[str, Any]):
@@ -213,12 +232,17 @@ def stats(request: StatsRequest) -> dict[str, Any]:
 
             with open_raster(assets["source"]) as src:
                 codes = src.read(1, window=window)
+            if request.observed_only:
+                keep &= codes == OBSERVED
+                if not keep.any():
+                    continue
 
             values = data[keep].astype("float64")
             p10, median, p90 = np.percentile(values, [10, 50, 90])
             results.append(
                 {
                     "year": y,
+                    "scene_median": round(scene_median(assets[request.variable]), 4),
                     "pixels": int(keep.sum()),
                     "mean": round(float(values.mean()), 4),
                     "std": round(float(values.std()), 4),
@@ -233,6 +257,8 @@ def stats(request: StatsRequest) -> dict[str, Any]:
                     "smaller_than_pixel": small,
                 }
             )
+    if not results:
+        raise HTTPException(404, "No observed pixels inside this polygon.")
     return {
         "variable": request.variable,
         "unit": catalogue()["variables"][request.variable]["unit"],
@@ -241,32 +267,101 @@ def stats(request: StatsRequest) -> dict[str, Any]:
     }
 
 
-@app.get("/legend/{variable}")
-def legend(variable: str) -> dict[str, Any]:
+@app.get("/summary/{variable}/{year}")
+def summary(
+    variable: str,
+    year: int,
+    minimum: float | None = Query(default=None, alias="min"),
+    maximum: float | None = Query(default=None, alias="max"),
+    relative: bool = False,
+    observed: bool = False,
+) -> dict[str, Any]:
+    """How much of the study area passes the filters on one date."""
     check_variable(variable)
-    colours = cmap.get(COLORMAPS.get(variable, "viridis"))
+    check_years([year])
+    assets = catalogue()["years"][year]["assets"]
+    with rasterio.Env(**GDAL_OPTIONS):
+        with open_raster(assets[variable]) as src:
+            data = src.read(1)
+            pixel_area = abs(src.transform.a * src.transform.e)
+        with open_raster(assets["source"]) as src:
+            codes = src.read(1)
+    median = scene_median(assets[variable])
+    offset = median if relative else 0.0  # limits are given in the units on screen
+    usable = np.isfinite(data)
+    total = int(usable.sum())
+    if observed:
+        usable &= codes == OBSERVED
+    values = data[usable].astype("float64")
+    shown = np.ones(values.shape, dtype=bool)
+    if minimum is not None:
+        shown &= values >= minimum + offset
+    if maximum is not None:
+        shown &= values <= maximum + offset
+    p10, p90 = np.percentile(values, [10, 90]) - offset
     return {
-        "range": catalogue()["variables"][variable]["display_range"],
+        "pixels": int(shown.sum()),
+        "percent": round(100 * float(shown.sum()) / total, 2),
+        "km2": round(float(shown.sum()) * pixel_area / 1e6, 3),
+        "p10": round(float(p10), 4),
+        "p90": round(float(p90), 4),
+        "scene_median": round(median, 4),
+    }
+
+
+@app.get("/legend/{variable}")
+def legend(variable: str, relative: bool = False) -> dict[str, Any]:
+    check_variable(variable)
+    colours = cmap.get(RELATIVE_COLORMAP if relative else COLORMAPS.get(variable, "viridis"))
+    half = relative_half_range(variable)
+    return {
+        "range": [-half, half] if relative else catalogue()["variables"][variable]["display_range"],
         "unit": catalogue()["variables"][variable]["unit"],
         "colours": ["#%02x%02x%02x" % colours[i][:3] for i in (0, 51, 102, 153, 204, 255)],
     }
 
 
 @app.get("/tiles/{variable}/{year}/{z}/{x}/{y}.png")
-def tile(variable: str, year: int, z: int, x: int, y: int) -> Response:
+def tile(
+    variable: str,
+    year: int,
+    z: int,
+    x: int,
+    y: int,
+    relative: bool = False,
+    minimum: float | None = Query(default=None, alias="min"),
+    maximum: float | None = Query(default=None, alias="max"),
+    observed: bool = False,
+) -> Response:
     check_variable(variable)
     check_years([year])
     if not (0 <= z <= 18 and 0 <= x < 2**z and 0 <= y < 2**z):
         raise HTTPException(404, "Tile index out of range.")
-    href = catalogue()["years"][year]["assets"][variable]
+    assets = catalogue()["years"][year]["assets"]
+    href = assets[variable]
     low, high = catalogue()["variables"][variable]["display_range"]
+    colormap = COLORMAPS.get(variable, "viridis")
+    offset = scene_median(href) if relative else 0.0
+    if relative:  # centre the colours on that date's median
+        median, half = scene_median(href), relative_half_range(variable)
+        low, high, colormap = median - half, median + half, RELATIVE_COLORMAP
     try:
-        with rasterio.Env(**GDAL_OPTIONS), Reader(href) as reader:
-            image = reader.tile(x, y, z)
+        with rasterio.Env(**GDAL_OPTIONS):
+            with Reader(href) as reader:
+                image = reader.tile(x, y, z)
+            hidden = np.zeros(image.array.shape, dtype=bool)
+            if minimum is not None:
+                hidden |= image.array.data < minimum + offset
+            if maximum is not None:
+                hidden |= image.array.data > maximum + offset
+            if observed:
+                with Reader(assets["source"]) as reader:
+                    hidden |= reader.tile(x, y, z).array.data != OBSERVED
     except TileOutsideBounds:
         return Response(status_code=204)
+    image.array = np.ma.array(image.array.data, mask=np.ma.getmaskarray(image.array) | hidden)
     image.rescale(in_range=((low, high),))
-    png = image.render(img_format="PNG", colormap=cmap.get(COLORMAPS.get(variable, "viridis")))
+    png = image.render(img_format="PNG", colormap=cmap.get(colormap))
     return Response(png, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 

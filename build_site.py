@@ -40,7 +40,8 @@ def main() -> None:
     config = {
         "caveats": api.CAVEATS,
         "colormaps": {
-            key: [[int(c) for c in cmap.get(name)[i][:3]] for i in range(256)] for key, name in api.COLORMAPS.items()
+            key: [[int(c) for c in cmap.get(name)[i][:3]] for i in range(256)]
+            for key, name in {**api.COLORMAPS, "relative": api.RELATIVE_COLORMAP}.items()
         },
     }
     (DOCS / "data" / "site.json").write_text(json.dumps(config, separators=(",", ":")), encoding="utf-8")

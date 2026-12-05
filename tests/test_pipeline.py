@@ -103,7 +103,7 @@ def test_point_values_and_source_flag(client):
     assert [(r["value"], r["source"]) for r in body["results"]] == [(25.0, "observed"), (26.0, "observed")]
     lon, lat = lonlat(5.5, 2.5)
     body = client.get("/point", params={"lon": lon, "lat": lat, "year": 2015}).json()
-    assert body["results"] == [{"year": 2015, "value": 26.0, "source": "gap-filled"}]
+    assert body["results"] == [{"year": 2015, "value": 26.0, "source": "gap-filled", "scene_median": 60.5}]
 
 
 def test_point_errors(client):
@@ -151,6 +151,52 @@ def test_tiles_legend_and_index(client):
     assert client.get("/tiles/lst/2014/2/9/0.png").status_code == 404
     assert len(client.get("/legend/lst").json()["colours"]) == 6
     assert client.get("/").status_code == 200
+
+
+def test_relative_to_scene_median(client):
+    # Data columns are 0-79, so the 2014 median is 20 + 39.5.
+    lon, lat = lonlat(5.5, 50.5)
+    point = client.get("/point", params={"lon": lon, "lat": lat, "year": 2014}).json()["results"][0]
+    assert point["scene_median"] == 59.5
+    area = client.post("/stats", json={"geometry": box(10, 5, 20, 15), "years": [2015]}).json()["results"][0]
+    assert area["scene_median"] == 60.5
+
+    legend = client.get("/legend/lst", params={"relative": True}).json()
+    low, high = legend["range"]
+    assert low == -high and high > 0
+    assert legend["colours"] != client.get("/legend/lst").json()["colours"]
+
+    t = morecantile.tms.get("WebMercatorQuad").tile(*lonlat(40, 50), 14)
+    url = f"/tiles/lst/2014/{t.z}/{t.x}/{t.y}.png"
+    relative = client.get(url, params={"relative": True})
+    assert relative.status_code == 200 and relative.content != client.get(url).content
+
+
+def test_summary_filters(client):
+    # 2014: columns 0-79 hold 20-99; rows 0-9 of 100 are gap-filled.
+    base = client.get("/summary/lst/2014").json()
+    assert (base["pixels"], base["percent"], base["km2"]) == (8000, 100.0, 7.2)
+    assert client.get("/summary/lst/2014", params={"min": 30, "max": 39}).json()["percent"] == 12.5
+    assert client.get("/summary/lst/2014", params={"observed": True}).json()["percent"] == 90.0
+    # Relative limits are measured from the median, 59.5.
+    assert client.get("/summary/lst/2014", params={"min": 0, "relative": True}).json()["percent"] == 50.0
+    assert client.get("/summary/lst/2017").status_code == 404
+
+
+def test_observed_only_stats_and_filtered_tiles(client):
+    body = {"geometry": box(10, 5, 20, 15), "years": [2014], "observed_only": True}
+    s = client.post("/stats", json=body).json()["results"][0]
+    assert s["pixels"] == 50 and s["gap_filled_percent"] == 0.0
+    only_filled = {"geometry": box(10, 0, 20, 8), "observed_only": True}
+    assert client.post("/stats", json=only_filled).status_code == 404
+
+    t = morecantile.tms.get("WebMercatorQuad").tile(*lonlat(40, 50), 14)
+    url = f"/tiles/lst/2014/{t.z}/{t.x}/{t.y}.png"
+    plain = client.get(url).content
+    for params in ({"min": 60}, {"max": 60}):
+        response = client.get(url, params=params)
+        assert response.status_code == 200 and response.content != plain
+    assert client.get(url, params={"observed": True}).status_code == 200
 
 
 class RangeHandler(SimpleHTTPRequestHandler):
