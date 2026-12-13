@@ -151,6 +151,7 @@ def test_tiles_legend_and_index(client):
     assert client.get("/tiles/lst/2014/2/9/0.png").status_code == 404
     assert len(client.get("/legend/lst").json()["colours"]) == 6
     assert client.get("/").status_code == 200
+    assert client.get("/vendor/leaflet.js").status_code == 200
 
 
 def test_relative_to_scene_median(client):

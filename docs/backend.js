@@ -1,50 +1,33 @@
-// Static replacement for api.py, used on GitHub Pages. It reads the COGs listed
-// in the STAC catalogue straight from the browser with HTTP range requests.
+// Static replacement for api.py, used on GitHub Pages. build_site.py copies what the page needs
+// from the STAC catalogue into data/catalogue.json, so one request replaces thirteen.
+// The COGs are read straight from the browser.
 (() => {
   const UTM = '+proj=utm +zone=30 +datum=WGS84 +units=m +no_defs'; // EPSG:32630
   const toUtm = (lon, lat) => proj4('WGS84', UTM, [lon, lat]);
   const images = new Map();
   const bands = new Map();
-  const medians = new Map();
   const MAX_VERTICES = 2000;
   let loading;
 
   const fail = (text) => { throw new Error(text); };
-  const getJson = async (url) => {
-    const response = await fetch(url);
-    if (!response.ok) fail(`Could not load ${url.pathname}.`);
-    return response.json();
-  };
-
   async function loadCatalogue() {
-    const catalogUrl = new URL('data/stac/catalog.json', document.baseURI);
-    const catalog = await getJson(catalogUrl);
-    const collectionUrl = new URL(catalog.links.find((l) => l.rel === 'child').href, catalogUrl);
-    const collection = await getJson(collectionUrl);
-    const items = await Promise.all(collection.links.filter((l) => l.rel === 'item').map(async (link) => {
-      const url = new URL(link.href, collectionUrl);
-      return { url, item: await getJson(url) };
-    }));
-    const years = new Map();
-    items.sort((a, b) => a.item.properties['gkma:year'] - b.item.properties['gkma:year']);
-    for (const { url, item } of items) {
-      const assets = {};
-      for (const [key, asset] of Object.entries(item.assets)) assets[key] = new URL(asset.href, url).href;
-      years.set(item.properties['gkma:year'], { item, assets });
-    }
-    const config = await getJson(new URL('data/site.json', document.baseURI));
-    return { variables: collection['gkma:variables'], bbox: collection.extent.spatial.bbox[0], years, config };
+    const response = await fetch('data/catalogue.json');
+    if (!response.ok) fail('Could not load the list of layers.');
+    const body = await response.json();
+    return { ...body, years: new Map(body.years.map((y) => [y.year, y])) };
   }
   const catalogue = () => (loading ??= loadCatalogue());
 
+  async function describe(tiff) {
+    const image = await (await tiff).getImage();
+    const [x0, y0] = image.getOrigin();
+    const [rx, ry] = image.getResolution();
+    return { image, x0, y0, rx, ry: Math.abs(ry), width: image.getWidth(), height: image.getHeight() };
+  }
+
+  // For single points and small areas: only the header and the blocks needed are requested.
   function open(href) {
-    if (!images.has(href)) {
-      images.set(href, GeoTIFF.fromUrl(href).then((tiff) => tiff.getImage()).then((image) => {
-        const [x0, y0] = image.getOrigin();
-        const [rx, ry] = image.getResolution();
-        return { image, x0, y0, rx, ry: Math.abs(ry), width: image.getWidth(), height: image.getHeight() };
-      }));
-    }
+    if (!images.has(href)) images.set(href, describe(GeoTIFF.fromUrl(href, { blockSize: 16384 })));
     return images.get(href);
   }
 
@@ -53,22 +36,66 @@
     return (await raster.image.readRasters({ window, samples: [0] }))[0];
   }
 
-  // The rasters are small, so each one that is needed whole is read once and kept.
-  function band(href) {
+  // Half-size copy stretched back to the full grid, for the first moments only.
+  async function enlarge(half, raster) {
+    const small = await readWindow({ image: half }, [0, 0, half.getWidth(), half.getHeight()]);
+    const data = new Float32Array(raster.width * raster.height);
+    for (let row = 0, k = 0; row < raster.height; row++) {
+      const from = Math.min(row >> 1, half.getHeight() - 1) * half.getWidth();
+      for (let col = 0; col < raster.width; col++) data[k++] = small[from + Math.min(col >> 1, half.getWidth() - 1)];
+    }
+    return { raster, data };
+  }
+
+  // For the map: the rasters are small, so the whole file comes in one request and is kept.
+  // A COG stores its half-size copy before the full one, so that copy can be drawn while the rest arrives.
+  async function loadBand(href, showRough) {
+    const response = await fetch(href);
+    if (!response.ok) fail('Could not load this layer.');
+    const size = response.headers.has('Content-Encoding') ? 0 : +response.headers.get('Content-Length');
+    let buffer;
+    if (size && response.body) {
+      buffer = new ArrayBuffer(size);
+      const bytes = new Uint8Array(buffer);
+      const reader = response.body.getReader();
+      let at = 0, needed = 16384, half = null, sent = false;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes.set(value, at);
+        at += value.length;
+        if (sent || at < needed || at === size) continue;
+        try {
+          if (!half) {
+            half = await (await GeoTIFF.fromArrayBuffer(buffer)).getImage(1);
+            const { TileOffsets: start, TileByteCounts: length } = half.fileDirectory;
+            needed = Math.max(...Array.from(start, (s, n) => s + length[n]));
+          }
+          if (at < needed) continue;
+          sent = true;
+          showRough(await enlarge(half, await describe(GeoTIFF.fromArrayBuffer(buffer))));
+        } catch {
+          sent = true; // no early picture; the full one follows
+        }
+      }
+    } else {
+      buffer = await response.arrayBuffer();
+    }
+    const raster = await describe(GeoTIFF.fromArrayBuffer(buffer));
+    images.set(href, raster);
+    return { raster, data: await readWindow(raster, [0, 0, raster.width, raster.height]) };
+  }
+  function load(href) {
     if (!bands.has(href)) {
-      bands.set(href, open(href).then(async (raster) =>
-        ({ raster, data: await readWindow(raster, [0, 0, raster.width, raster.height]) })));
+      let showRough;
+      const early = new Promise((resolve) => { showRough = resolve; });
+      const full = loadBand(href, showRough);
+      full.catch(() => bands.delete(href)); // let a later attempt try again
+      bands.set(href, { full, first: Promise.race([early, full]) });
     }
     return bands.get(href);
   }
-
-  // Median of every pixel with data in one raster (one variable on one date).
-  async function sceneMedian(href) {
-    if (!medians.has(href)) {
-      medians.set(href, band(href).then(({ data }) => percentile(data.filter(Number.isFinite).sort(), 0.5)));
-    }
-    return medians.get(href);
-  }
+  const band = (href) => load(href).full;
 
   const halfRange = (variable) => (variable.display_range[1] - variable.display_range[0]) / 2;
 
@@ -77,22 +104,20 @@
     const variable = params.get('variable') || 'lst';
     const lon = +params.get('lon'), lat = +params.get('lat');
     const [x, y] = toUtm(lon, lat);
-    const results = [];
-    for (const [year, { assets }] of cat.years) {
-      const raster = await open(assets[variable]);
+    const results = await Promise.all([...cat.years.values()].map(async ({ year, assets, medians }) => {
+      const [raster, source] = await Promise.all([open(assets[variable]), open(assets.source)]);
       const col = Math.floor((x - raster.x0) / raster.rx);
       const row = Math.floor((raster.y0 - y) / raster.ry);
       if (!(col >= 0 && col < raster.width && row >= 0 && row < raster.height)) fail('Point is outside the raster extent.');
       const window = [col, row, col + 1, row + 1];
-      const value = (await readWindow(raster, window))[0];
-      const code = (await readWindow(await open(assets.source), window))[0];
-      results.push({
+      const [[value], [code]] = await Promise.all([readWindow(raster, window), readWindow(source, window)]);
+      return {
         year,
         value: Number.isFinite(value) ? value : null,
         source: [null, 'observed', 'gap-filled'][code],
-        scene_median: await sceneMedian(assets[variable])
-      });
-    }
+        scene_median: medians[variable]
+      };
+    }));
     if (results.every((r) => r.value === null)) fail('No data at this point (outside the study area).');
     return { variable, unit: cat.variables[variable].unit, results };
   }
@@ -129,10 +154,9 @@
 
   async function summary(variable, year, params) {
     const cat = await catalogue();
-    const { assets } = cat.years.get(year);
-    const { raster, data } = await band(assets[variable]);
-    const codes = (await band(assets.source)).data;
-    const median = await sceneMedian(assets[variable]);
+    const { assets, medians } = cat.years.get(year);
+    const [{ raster, data }, { data: codes }] = await Promise.all([band(assets[variable]), band(assets.source)]);
+    const median = medians[variable];
     const offset = params.get('relative') === 'true' ? median : 0; // limits are in the units on screen
     const limit = (name, other) => (params.has(name) ? +params.get(name) + offset : other);
     const low = limit('min', -Infinity), high = limit('max', Infinity);
@@ -161,9 +185,8 @@
     const corners = rings.flat();
     const polygonArea = polygons.reduce((total, [outer, ...holes]) =>
       total + [outer, ...holes].reduce((sum, r, i) => sum + (i ? -1 : 1) * area(r.map(([lon, lat]) => toUtm(lon, lat))), 0), 0);
-    const results = [];
-    for (const [year, { assets }] of cat.years) {
-      const raster = await open(assets[variable]);
+    const all = await Promise.all([...cat.years.values()].map(async ({ year, assets, medians }) => {
+      const [raster, source] = await Promise.all([open(assets[variable]), open(assets.source)]);
       const cols = corners.map((p) => (p[0] - raster.x0) / raster.rx);
       const rows = corners.map((p) => (raster.y0 - p[1]) / raster.ry);
       const window = [
@@ -171,8 +194,7 @@
         Math.min(raster.width, Math.ceil(Math.max(...cols))), Math.min(raster.height, Math.ceil(Math.max(...rows)))
       ];
       if (window[0] >= window[2] || window[1] >= window[3]) fail('Polygon is outside the raster extent.');
-      const data = await readWindow(raster, window);
-      const codes = await readWindow(await open(assets.source), window);
+      const [data, codes] = await Promise.all([readWindow(raster, window), readWindow(source, window)]);
       const width = window[2] - window[0];
 
       let picked = [];
@@ -194,14 +216,14 @@
       if (!keep.length) fail('No data inside this polygon (outside the study area).');
       if (observed_only) {
         keep = keep.filter((k) => codes[k] === 1);
-        if (!keep.length) continue;
+        if (!keep.length) return null;
       }
 
       const values = keep.map((k) => data[k]).sort((a, b) => a - b);
       const mean = values.reduce((s, v) => s + v, 0) / values.length;
-      results.push({
+      return {
         year,
-        scene_median: await sceneMedian(assets[variable]),
+        scene_median: medians[variable],
         pixels: values.length,
         mean,
         std: Math.sqrt(values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length),
@@ -213,8 +235,9 @@
         gap_filled_percent: (100 * keep.filter((k) => codes[k] === 2).length) / keep.length,
         data_coverage: small ? null : Math.min(1, (keep.length * raster.rx * raster.ry) / polygonArea),
         smaller_than_pixel: small
-      });
-    }
+      };
+    }));
+    const results = all.filter(Boolean);
     if (!results.length) fail('No observed pixels inside this polygon.');
     return { variable, unit: cat.variables[variable].unit, results };
   }
@@ -227,18 +250,13 @@
       return {
         variables: cat.variables,
         bbox: cat.bbox,
-        caveats: cat.config.caveats,
-        years: [...cat.years].map(([year, { item }]) => ({
-          year,
-          date: item.properties.datetime.slice(0, 10),
-          scene: item.properties['gkma:scene'],
-          gap_filled_percent: item.properties['gkma:gap_filled_percent']
-        }))
+        caveats: cat.caveats,
+        years: [...cat.years.values()]
       };
     }
     if (route === 'legend') {
       const relative = url.searchParams.get('relative') === 'true';
-      const colours = cat.config.colormaps[relative ? 'relative' : key];
+      const colours = cat.colormaps[relative ? 'relative' : key];
       const half = halfRange(cat.variables[key]);
       return {
         range: relative ? [-half, half] : cat.variables[key].display_range,
@@ -258,23 +276,31 @@
       const canvas = document.createElement('canvas');
       canvas.width = size.x;
       canvas.height = size.y;
-      this.draw(canvas, coords).then(() => done(null, canvas), (error) => done(error, canvas));
+      this.paint(canvas, coords).then(() => done(null, canvas), (error) => done(error, canvas));
       return canvas;
     },
-    async draw(canvas, coords) {
+    // Draw what is there first, then draw again if the full layer was still on its way.
+    async paint(canvas, coords) {
+      const cat = await catalogue();
+      const { first, full } = load(cat.years.get(this.options.year).assets[this.options.variable]);
+      const ready = await first;
+      await this.draw(canvas, coords, ready);
+      full.then((final) => (final === ready ? null : this.draw(canvas, coords, final))).catch(() => {});
+    },
+    async draw(canvas, coords, { raster, data }) {
       const { variable, year, relative, minimum, maximum, observed } = this.options;
       const cat = await catalogue();
-      const { raster, data } = await band(cat.years.get(year).assets[variable]);
-      const colours = cat.config.colormaps[relative ? 'relative' : variable];
+      const { assets, medians } = cat.years.get(year);
+      const colours = cat.colormaps[relative ? 'relative' : variable];
       let [low, high] = cat.variables[variable].display_range;
       if (relative) { // centre the colours on that date's median
-        const median = await sceneMedian(cat.years.get(year).assets[variable]);
+        const median = medians[variable];
         const half = halfRange(cat.variables[variable]);
         [low, high] = [median - half, median + half];
       }
       const { width, height } = canvas;
-      const codes = observed ? (await band(cat.years.get(year).assets.source)).data : null;
-      const offset = relative ? await sceneMedian(cat.years.get(year).assets[variable]) : 0;
+      const codes = observed ? (await band(assets.source)).data : null;
+      const offset = relative ? medians[variable] : 0;
       const shownMin = minimum === null ? -Infinity : minimum + offset;
       const shownMax = maximum === null ? Infinity : maximum + offset;
       // Project a coarse lattice and interpolate between its nodes.

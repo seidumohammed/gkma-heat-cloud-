@@ -4,12 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Greater Kumasi surface heat</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script>
+(() => {
+  const state = new URLSearchParams(location.hash.slice(1));
+  const pick = (key, pattern, other) => (pattern.test(state.get(key)) ? state.get(key) : other);
+  const layer = `${pick('v', /^(lst|ndvi|ndbi|ndbai|albedo)$/, 'lst')}_${pick('y', /^(2014|2015|2016|2019|2020|2021|2022|2023|2024|2025)$/, '2025')}`;
+  for (const href of ['data/catalogue.json', `data/cog/${layer}.tif`]) {
+    document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href }));
+  }
+})();
+</script>
+<link rel="stylesheet" href="vendor/leaflet.css">
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: #1d2428; display: flex; height: 100vh; }
   aside { width: 340px; overflow-y: auto; padding: 16px; border-right: 1px solid #d5dbde; background: #fff; }
   #map { flex: 1; }
+  #map:empty::after { content: 'Loading the map…'; display: block; text-align: center; padding-top: 40vh; color: #5b676d; }
   h1 { font-size: 17px; margin: 0 0 4px; }
   label { display: block; margin-top: 12px; font-weight: 600; }
   select, input[type=range] { width: 100%; }
@@ -118,10 +129,10 @@
 </aside>
 <div id="map"></div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/geotiff@2.1.3/dist-browser/geotiff.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/proj4@2.11.0/dist/proj4.js"></script>
-<script src="backend.js"></script>
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/geotiff.js"></script>
+<script src="vendor/proj4.js"></script>
+<script src="backend.js?v=926398d8"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const map = L.map('map');
@@ -136,7 +147,7 @@ const hiddenYears = new Set();
 let playing = 0, summaryId = 0, pending = null, drawn = Promise.resolve();
 // The year on the map, large enough to follow while playing.
 const badge = L.control({ position: 'topright' });
-badge.onAdd = () => L.DomUtil.create('div', 'badge');
+badge.onAdd = () => Object.assign(L.DomUtil.create('div', 'badge'), { textContent: 'Loading the layer…' });
 badge.addTo(map);
 
 // The Pages build sets window.backend to answer these requests in the browser.

@@ -16,6 +16,7 @@ import pystac
 import rasterio
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from rasterio.errors import RasterioIOError, WindowError
 from rasterio.features import geometry_mask
@@ -40,6 +41,7 @@ CAVEATS = [
 ]
 
 app = FastAPI(title="GKMA surface heat API", version="0.1.0")
+app.mount("/vendor", StaticFiles(directory=ROOT / "static" / "vendor"), name="vendor")
 
 
 @lru_cache(maxsize=1)

@@ -45,7 +45,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn api:app --port 5650
 ```
 
-Then open http://localhost:5650. Interactive API documentation is at `/docs`. The map needs an internet connection for Leaflet and the OpenStreetMap basemap.
+Then open http://localhost:5650. Interactive API documentation is at `/docs`. The map needs an internet connection for the OpenStreetMap basemap.
 
 ## Using the map
 
@@ -107,7 +107,7 @@ This repository starts from those rasters. It does not rebuild them from the Lan
 
 ## Static site on GitHub Pages
 
-GitHub Pages serves files only, so the published map does not run `api.py`. `static/backend.js` reads the same COGs through the STAC catalogue with [geotiff.js](https://geotiffjs.github.io/), using HTTP range requests for point and area queries. Map display loads each selected layer whole (about 1 MB).
+GitHub Pages serves files only, so the published map does not run `api.py`. `static/backend.js` reads the same COGs with [geotiff.js](https://geotiffjs.github.io/), using HTTP range requests for point and area queries. Map display loads each selected layer whole (about 1 MB) and draws its half-size overview first, while the rest arrives. `build_site.py` writes `data/catalogue.json`, which gathers what the page needs from the STAC catalogue into one request. The libraries are in `static/vendor`, so the page does not wait for another server.
 
 ```powershell
 .\.venv\Scripts\python.exe build_site.py
